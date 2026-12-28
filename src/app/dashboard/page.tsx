@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { Utensils, ShoppingCart, Wallet, PlusCircle, CalendarPlus, Calculator, FileText, User } from 'lucide-react'
 import DevClock from '@/components/DevClock'
+import DashboardAnalytics from '@/components/DashboardAnalytics'
 import { SessionService } from '@/services/session.service'
 import { AuthService } from '@/services/auth.service'
 import { MemberService } from '@/services/member.service'
@@ -34,6 +35,7 @@ export default function DashboardPage() {
   const [messFundFixedCost, setMessFundFixedCost] = useState(0)
   const [totalRoomRent, setTotalRoomRent] = useState(0)
   const [memberStats, setMemberStats] = useState<any[]>([])
+  const [analyticsVersion, setAnalyticsVersion] = useState(0)
 
   const loadData = async () => {
     try {
@@ -136,6 +138,7 @@ export default function DashboardPage() {
            }
         })
         setMemberStats(stats)
+        setAnalyticsVersion(v => v + 1)
       }
     } catch (error) {
       console.error("Error loading dashboard:", error)
@@ -538,6 +541,14 @@ export default function DashboardPage() {
           <FileText size={16} style={{ marginRight: '0.3rem' }} /> Add Other Exp.
         </button>
       </div>
+
+      {/* Analytics & Comparisons (Room Rent excluded) */}
+      <DashboardAnalytics
+        sessions={sessions}
+        members={members}
+        selectedSessionId={session?.id}
+        dataVersion={analyticsVersion}
+      />
 
     </div>
   )

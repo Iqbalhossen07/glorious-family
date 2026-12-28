@@ -1,6 +1,104 @@
 import { supabase } from '@/lib/supabase'
 import { MemberService } from './member.service'
 
+const MONTH_NAMES = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December'
+]
+
+const MONTH_SHORT = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+]
+
+export interface MemberSessionAnalytics {
+  userId: string
+  name: string
+  totalMeals: number
+  totalBazar: number
+  totalDeposit: number
+  paidOther: number
+  mealCost: number
+  otherCostShare: number
+  totalCost: number // Meal Cost + Shared Other Expense (Room Rent excluded)
+  totalGiven: number // Deposit + Bazar + Other Exp paid out of pocket
+  balance: number
+}
+
+export interface SessionAnalytics {
+  sessionId: string
+  sessionName: string
+  shortName: string
+  status: 'open' | 'closed'
+  startDate: string
+  sortKey: number
+  totalBazar: number
+  totalMeals: number
+  mealRate: number
+  totalOtherExp: number
+  totalCost: number // Total Bazar + Total Other Exp (Room Rent excluded)
+  totalDeposit: number
+  activeDays: number
+  avgDailyBazar: number
+  avgDailyMeals: number
+  activeMembersCount: number
+  perPersonOtherExp: number
+  members: MemberSessionAnalytics[]
+}
+
+function getSessionSortKey(session: any): { sortKey: number; shortName: string } {
+  const parts = String(session.session_name || '').trim().split(/\s+/)
+  if (parts.length >= 2) {
+    const mIdx = MONTH_NAMES.findIndex(m => m.toLowerCase() === parts[0].toLowerCase())
+    const year = parseInt(parts[1], 10)
+    if (mIdx !== -1 && !Number.isNaN(year)) {
+      return {
+        sortKey: year * 100 + mIdx,
+        shortName: `${MONTH_SHORT[mIdx]} '${String(year).slice(-2)}`
+      }
+    }
+  }
+
+  const d = new Date(session.start_date || Date.now())
+  const year = d.getFullYear()
+  const mIdx = d.getMonth()
+  return {
+    sortKey: year * 100 + mIdx,
+    shortName: `${MONTH_SHORT[mIdx]} '${String(year).slice(-2)}`
+  }
+}
+
+async function fetchAllBySessionIds(
+  table: string,
+  columns: string,
+  sessionIds: string[]
+): Promise<any[]> {
+  if (sessionIds.length === 0) return []
+  const pageSize = 1000
+  let from = 0
+  let all: any[] = []
+
+  while (true) {
+    const { data, error } = await supabase
+      .from(table)
+      .select(columns)
+      .in('session_id', sessionIds)
+      .range(from, from + pageSize - 1)
+
+    if (error) {
+      console.error(`Error fetching analytics from ${table}:`, error)
+      throw new Error(error.message)
+    }
+
+    const rows = data || []
+    all = all.concat(rows)
+    if (rows.length < pageSize) break
+    from += pageSize
+  }
+
+  return all
+}
+
 export const AnalyticsService = {
   /**
    * Get comprehensive analytics for a single member in a specific month
@@ -58,7 +156,7 @@ export const AnalyticsService = {
     let relevantUsers = (allUsers || []).map(u => {
       const hasMeals = allMeals?.some(m => m.user_id === u.id)
       const hasBazar = allBazar?.some(m => m.user_id === u.id)
-      const hasDeposits = allDeposits?.some(m => m.user_id === u.id)
+      const hasDeposits = allDeposits?.some(d => d.user_id === u.id)
       const hasRoomRent = roomRents?.some(m => m.user_id === u.id)
       const hasPaidFixed = allOtherExpenses?.some(m => m.user_id === u.id)
       
@@ -155,5 +253,135 @@ export const AnalyticsService = {
 
     if (error) throw new Error(error.message)
     return data || []
+  },
+
+  /**
+   * Get aggregated multi-month analytics for dashboard charts (Room Rent excluded)
+   */
+  async getAllSessionsAnalytics(sessions: any[], members: any[]): Promise<SessionAnalytics[]> {
+    if (!sessions || sessions.length === 0) return []
+
+    const sessionIds = sessions.map(s => s.id)
+
+    const [mealsData, bazarData, fixedData, depositsData] = await Promise.all([
+      fetchAllBySessionIds('daily_meals', 'session_id, user_id, meal_count, date', sessionIds),
+      fetchAllBySessionIds('bazar_expenses', 'session_id, user_id, amount, date', sessionIds),
+      fetchAllBySessionIds('fixed_expenses', 'session_id, user_id, item_name, amount', sessionIds),
+      fetchAllBySessionIds('deposits', 'session_id, user_id, amount', sessionIds)
+    ])
+
+    const groupBySession = (rows: any[]) => {
+      const map = new Map<string, any[]>()
+      for (const row of rows) {
+        const list = map.get(row.session_id)
+        if (list) list.push(row)
+        else map.set(row.session_id, [row])
+      }
+      return map
+    }
+
+    const mealsBySession = groupBySession(mealsData)
+    const bazarBySession = groupBySession(bazarData)
+    const fixedBySession = groupBySession(fixedData)
+    const depositsBySession = groupBySession(depositsData)
+
+    const results: SessionAnalytics[] = sessions.map(session => {
+      const sMeals = mealsBySession.get(session.id) || []
+      const sBazar = bazarBySession.get(session.id) || []
+      const sFixed = fixedBySession.get(session.id) || []
+      const sDeposits = depositsBySession.get(session.id) || []
+
+      // Room Rent is strictly excluded from analytics comparisons
+      const otherExpenses = sFixed.filter(f => f.item_name !== 'Room Rent')
+      const roomRents = sFixed.filter(f => f.item_name === 'Room Rent')
+
+      const totalMeals = sMeals.reduce((sum, m) => sum + Number(m.meal_count || 0), 0)
+      const totalBazar = sBazar.reduce((sum, b) => sum + Number(b.amount || 0), 0)
+      const totalOtherExp = otherExpenses.reduce((sum, f) => sum + Number(f.amount || 0), 0)
+      const totalDeposit = sDeposits.reduce((sum, d) => sum + Number(d.amount || 0), 0)
+      const totalCost = totalBazar + totalOtherExp
+      const mealRate = totalMeals > 0 ? totalBazar / totalMeals : 0
+
+      // Track distinct active days to compare running months fairly
+      const daySet = new Set<string>()
+      for (const m of sMeals) if (m.date && Number(m.meal_count) > 0) daySet.add(m.date)
+      for (const b of sBazar) if (b.date && Number(b.amount) > 0) daySet.add(b.date)
+      const activeDays = daySet.size
+
+      const sessionDate = new Date(session.start_date)
+      const endOfMonth = new Date(sessionDate.getFullYear(), sessionDate.getMonth() + 1, 0, 23, 59, 59)
+
+      const memberWithActivity = members.map(member => {
+        const mMeals = sMeals.filter(m => m.user_id === member.id).reduce((sum, m) => sum + Number(m.meal_count || 0), 0)
+        const mBazar = sBazar.filter(b => b.user_id === member.id).reduce((sum, b) => sum + Number(b.amount || 0), 0)
+        const mDeposit = sDeposits.filter(d => d.user_id === member.id).reduce((sum, d) => sum + Number(d.amount || 0), 0)
+        const mPaidOther = otherExpenses.filter(f => f.user_id === member.id).reduce((sum, f) => sum + Number(f.amount || 0), 0)
+        const mRoomRent = roomRents.filter(f => f.user_id === member.id).reduce((sum, f) => sum + Number(f.amount || 0), 0)
+
+        const hasActivity = mMeals > 0 || mDeposit !== 0 || mBazar > 0 || mPaidOther > 0 || mRoomRent > 0
+        return {
+          member,
+          mMeals,
+          mBazar,
+          mDeposit,
+          mPaidOther,
+          hasActivity
+        }
+      })
+
+      const relevant = memberWithActivity.filter(item => {
+        if (session.status === 'closed') return item.hasActivity
+        if (item.hasActivity) return true
+        if (item.member.status !== 'active') return false
+        return new Date(item.member.created_at) <= endOfMonth
+      })
+
+      const activeMembersCount = relevant.length
+      const perPersonOtherExp = activeMembersCount > 0 ? totalOtherExp / activeMembersCount : 0
+
+      const memberStats: MemberSessionAnalytics[] = relevant.map(item => {
+        const mealCost = item.mMeals * mealRate
+        const totalMemberCost = mealCost + perPersonOtherExp
+        const totalGiven = item.mDeposit + item.mBazar + item.mPaidOther
+        return {
+          userId: item.member.id,
+          name: item.member.name,
+          totalMeals: item.mMeals,
+          totalBazar: item.mBazar,
+          totalDeposit: item.mDeposit,
+          paidOther: item.mPaidOther,
+          mealCost,
+          otherCostShare: perPersonOtherExp,
+          totalCost: totalMemberCost,
+          totalGiven,
+          balance: totalGiven - totalMemberCost
+        }
+      })
+
+      const { sortKey, shortName } = getSessionSortKey(session)
+
+      return {
+        sessionId: session.id,
+        sessionName: session.session_name,
+        shortName,
+        status: session.status === 'closed' ? 'closed' : 'open',
+        startDate: session.start_date,
+        sortKey,
+        totalBazar,
+        totalMeals,
+        mealRate,
+        totalOtherExp,
+        totalCost,
+        totalDeposit,
+        activeDays,
+        avgDailyBazar: activeDays > 0 ? totalBazar / activeDays : 0,
+        avgDailyMeals: activeDays > 0 ? totalMeals / activeDays : 0,
+        activeMembersCount,
+        perPersonOtherExp,
+        members: memberStats
+      }
+    })
+
+    return results.sort((a, b) => a.sortKey - b.sortKey)
   }
 }
