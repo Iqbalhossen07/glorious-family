@@ -368,12 +368,12 @@ export default function DashboardAnalytics({
             <BarChart3 size={22} color="var(--primary)" /> Analytics &amp; Comparison
           </h2>
           <p style={{ fontSize: '0.82rem', color: '#64748b', marginTop: '0.25rem' }}>
-            মাস ও মেম্বার ভিত্তিক তুলনা (Room Rent বাদে: শুধু Bazar + Other Exp.)
+            Month-wise &amp; member-wise comparison (excluding Room Rent: Bazar + Other Exp. only)
           </p>
         </div>
         {insights.usingClosedOnly && (
           <span style={{ fontSize: '0.72rem', fontWeight: 600, background: 'rgba(245, 158, 11, 0.12)', color: '#b45309', padding: '0.3rem 0.7rem', borderRadius: '999px', border: '1px solid rgba(245, 158, 11, 0.25)' }}>
-            * Open (চলমান) মাস বাদ দিয়ে Closed মাস থেকে Min/Max হিসাব করা হয়েছে
+            * Min/Max calculated from closed months only (excluding ongoing months)
           </span>
         )}
       </div>
@@ -490,7 +490,7 @@ export default function DashboardAnalytics({
             <h3 className="analytics-card-title">
               <ArrowLeftRight size={18} color="var(--primary)" /> Two-Month Comparison
             </h3>
-            <p className="analytics-card-sub">যেকোনো দুটি মাসের বাজার, আদার খরচ, মিল ও মিল রেট পাশাপাশি তুলনা</p>
+            <p className="analytics-card-sub">Compare bazar, other expenses, meals, and meal rate side by side for any two months</p>
           </div>
 
           <div className="analytics-controls">
@@ -562,7 +562,7 @@ export default function DashboardAnalytics({
 
         {analytics.length < 2 ? (
           <div style={{ padding: '2rem', textAlign: 'center', color: '#64748b', fontSize: '0.9rem' }}>
-            দুই মাসের তুলনা দেখতে কমপক্ষে ২টি সেশন থাকতে হবে।
+            At least 2 sessions are required to compare two months.
           </div>
         ) : monthA && monthB ? (
           <>
@@ -649,7 +649,7 @@ export default function DashboardAnalytics({
               <TrendingUp size={18} color="var(--primary)" /> All-Time Monthly Trend
             </h3>
             <p className="analytics-card-sub">
-              শুরু থেকে সব মাসের হিসাব — <span style={{ color: '#047857', fontWeight: 700 }}>সবুজ = সবচেয়ে কম</span>, <span style={{ color: '#dc2626', fontWeight: 700 }}>লাল = সবচেয়ে বেশি</span>, <span style={{ color: '#b45309', fontWeight: 700 }}>* = Running</span>
+              All-time monthly overview — <span style={{ color: '#047857', fontWeight: 700 }}>Green = Lowest</span>, <span style={{ color: '#dc2626', fontWeight: 700 }}>Red = Highest</span>, <span style={{ color: '#b45309', fontWeight: 700 }}>* = Running</span>
             </p>
           </div>
           <div className="analytics-tabs">
@@ -742,7 +742,7 @@ export default function DashboardAnalytics({
               <h3 className="analytics-card-title">
                 <Users size={18} color="var(--primary)" /> Member Comparison
               </h3>
-              <p className="analytics-card-sub">সর্বোচ্চ থেকে সর্বনিম্ন ক্রমানুসারে সাজানো</p>
+              <p className="analytics-card-sub">Sorted from highest to lowest</p>
             </div>
             <select
               value={memberSessionId}
@@ -835,13 +835,13 @@ export default function DashboardAnalytics({
               <h3 className="analytics-card-title">
                 <PieChartIcon size={18} color="var(--primary)" /> Expense Breakdown
               </h3>
-              <p className="analytics-card-sub">{activeMemberSession?.sessionName} — Bazar বনাম Other Exp.</p>
+              <p className="analytics-card-sub">{activeMemberSession?.sessionName} — Bazar vs Other Exp.</p>
             </div>
           </div>
 
           {pieData.length === 0 ? (
             <div style={{ padding: '3rem 1rem', textAlign: 'center', color: '#64748b', fontSize: '0.88rem' }}>
-              এই মাসে এখনো কোনো খরচ এন্ট্রি হয়নি।
+              No expenses recorded for this month yet.
             </div>
           ) : (
             <>
