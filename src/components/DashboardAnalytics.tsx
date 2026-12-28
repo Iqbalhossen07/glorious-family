@@ -97,6 +97,7 @@ export default function DashboardAnalytics({
 
   const [turnOverrides, setTurnOverrides] = useState<Record<string, string[]>>({})
   const [editingTurns, setEditingTurns] = useState(false)
+  const [turnTableView, setTurnTableView] = useState<'summary' | 'meals'>('summary')
 
   useEffect(() => {
     try {
@@ -358,6 +359,26 @@ export default function DashboardAnalytics({
     const sorted = [...activeTurnChartData].sort((a, b) => b.rate - a.rate)
     return { high: sorted[0], low: sorted[sorted.length - 1] }
   }, [activeTurnChartData])
+
+  // Member x Turn meal count matrix for the Member Meals tab
+  const memberTurnMealsMatrix = useMemo(() => {
+    const membersList = activeMemberSession?.members || []
+    return membersList
+      .map(member => {
+        const perTurn = turnSlots.map(slot => {
+          const found = slot.memberMeals.find(mm => mm.userId === member.userId)
+          return found ? found.meals : 0
+        })
+        const total = perTurn.reduce((sum, n) => sum + n, 0)
+        return {
+          userId: member.userId,
+          name: member.name,
+          perTurn,
+          total
+        }
+      })
+      .sort((a, b) => b.total - a.total)
+  }, [activeMemberSession, turnSlots])
 
   const handleTurnOwnerChange = (slotIdx: number, newUserId: string) => {
     if (!activeMemberSession) return
@@ -1131,6 +1152,31 @@ export default function DashboardAnalytics({
                               ))}
                             </div>
                           )}
+
+                          {d.memberMeals && d.memberMeals.length > 0 && (
+                            <div style={{ marginTop: '0.5rem', paddingTop: '0.45rem', borderTop: '1px solid #e2e8f0' }}>
+                              <div style={{ fontSize: '0.7rem', fontWeight: 700, color: '#475569', marginBottom: '0.25rem' }}>
+                                Meals in this turn:
+                              </div>
+                              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.2rem 0.85rem' }}>
+                                {d.memberMeals.map(mm => (
+                                  <div
+                                    key={mm.userId}
+                                    style={{
+                                      display: 'flex',
+                                      justifyContent: 'space-between',
+                                      gap: '0.4rem',
+                                      fontSize: '0.74rem',
+                                      color: mm.meals > 0 ? '#0f172a' : '#94a3b8'
+                                    }}
+                                  >
+                                    <span>{mm.name}</span>
+                                    <strong style={{ color: mm.meals > 0 ? '#2563eb' : '#94a3b8' }}>{fmtNum(mm.meals)}</strong>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
                         </div>
                       )
                     }}
@@ -1174,51 +1220,113 @@ export default function DashboardAnalytics({
               </div>
             )}
 
-            <div className="shopper-table-wrap">
-              <table className="shopper-table">
-                <thead>
-                  <tr>
-                    <th style={{ textAlign: 'left' }}>Turn Owner</th>
-                    <th style={{ textAlign: 'center' }}>Dates</th>
-                    <th style={{ textAlign: 'right' }}>Total Bazar</th>
-                    <th style={{ textAlign: 'right' }}>Meals</th>
-                    <th style={{ textAlign: 'right' }}>Rate</th>
-                    <th style={{ textAlign: 'right' }}>vs Avg</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {turnSlots.map(slot => {
-                    const avg = activeMemberSession?.mealRate || 0
-                    const hasData = slot.totalBazar > 0 && slot.totalMeals > 0
-                    const diff = slot.mealRate - avg
-                    const helpers = slot.contributors.filter(c => !c.isOwner)
-                    return (
-                      <tr key={slot.slotIndex}>
-                        <td style={{ textAlign: 'left' }}>
-                          <div style={{ fontWeight: 700 }}>{slot.ownerName}</div>
-                          {helpers.length > 0 && (
-                            <div style={{ fontSize: '0.68rem', color: '#b45309', fontWeight: 600, marginTop: '0.12rem' }}>
-                              Also by {helpers.map(h => `${h.name} (${fmtMoney(h.amount)})`).join(', ')}
-                            </div>
-                          )}
-                        </td>
-                        <td style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>
-                          Days {slot.label} <span style={{ color: '#64748b', fontSize: '0.7rem' }}>({slot.daysCount}d)</span>
-                        </td>
-                        <td style={{ textAlign: 'right' }}>{fmtMoney(slot.totalBazar)}</td>
-                        <td style={{ textAlign: 'right' }}>{fmtNum(slot.totalMeals)}</td>
-                        <td style={{ textAlign: 'right', fontWeight: 700 }}>
-                          {hasData ? `৳ ${fmtNum(slot.mealRate)}` : '—'}
-                        </td>
-                        <td style={{ textAlign: 'right', fontWeight: 700, color: !hasData ? '#94a3b8' : diff > 0.01 ? '#dc2626' : diff < -0.01 ? '#047857' : '#64748b' }}>
-                          {!hasData ? '—' : diff > 0.01 ? `+৳ ${fmtNum(diff)}` : diff < -0.01 ? `-৳ ${fmtNum(Math.abs(diff))}` : 'Avg'}
+            <div className="analytics-tabs" style={{ marginTop: '1rem' }}>
+              <button
+                type="button"
+                onClick={() => setTurnTableView('summary')}
+                className={`analytics-tab ${turnTableView === 'summary' ? 'active' : ''}`}
+              >
+                Turn Summary
+              </button>
+              <button
+                type="button"
+                onClick={() => setTurnTableView('meals')}
+                className={`analytics-tab ${turnTableView === 'meals' ? 'active' : ''}`}
+              >
+                Member Meals by Turn
+              </button>
+            </div>
+
+            {turnTableView === 'summary' ? (
+              <div className="shopper-table-wrap">
+                <table className="shopper-table">
+                  <thead>
+                    <tr>
+                      <th style={{ textAlign: 'left' }}>Turn Owner</th>
+                      <th style={{ textAlign: 'center' }}>Dates</th>
+                      <th style={{ textAlign: 'right' }}>Total Bazar</th>
+                      <th style={{ textAlign: 'right' }}>Meals</th>
+                      <th style={{ textAlign: 'right' }}>Rate</th>
+                      <th style={{ textAlign: 'right' }}>vs Avg</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {turnSlots.map(slot => {
+                      const avg = activeMemberSession?.mealRate || 0
+                      const hasData = slot.totalBazar > 0 && slot.totalMeals > 0
+                      const diff = slot.mealRate - avg
+                      const helpers = slot.contributors.filter(c => !c.isOwner)
+                      return (
+                        <tr key={slot.slotIndex}>
+                          <td style={{ textAlign: 'left' }}>
+                            <div style={{ fontWeight: 700 }}>{slot.ownerName}</div>
+                            {helpers.length > 0 && (
+                              <div style={{ fontSize: '0.68rem', color: '#b45309', fontWeight: 600, marginTop: '0.12rem' }}>
+                                Also by {helpers.map(h => `${h.name} (${fmtMoney(h.amount)})`).join(', ')}
+                              </div>
+                            )}
+                          </td>
+                          <td style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>
+                            Days {slot.label} <span style={{ color: '#64748b', fontSize: '0.7rem' }}>({slot.daysCount}d)</span>
+                          </td>
+                          <td style={{ textAlign: 'right' }}>{fmtMoney(slot.totalBazar)}</td>
+                          <td style={{ textAlign: 'right' }}>{fmtNum(slot.totalMeals)}</td>
+                          <td style={{ textAlign: 'right', fontWeight: 700 }}>
+                            {hasData ? `৳ ${fmtNum(slot.mealRate)}` : '—'}
+                          </td>
+                          <td style={{ textAlign: 'right', fontWeight: 700, color: !hasData ? '#94a3b8' : diff > 0.01 ? '#dc2626' : diff < -0.01 ? '#047857' : '#64748b' }}>
+                            {!hasData ? '—' : diff > 0.01 ? `+৳ ${fmtNum(diff)}` : diff < -0.01 ? `-৳ ${fmtNum(Math.abs(diff))}` : 'Avg'}
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="shopper-table-wrap">
+                <table className="shopper-table">
+                  <thead>
+                    <tr>
+                      <th style={{ textAlign: 'left' }}>Member</th>
+                      {turnSlots.map(slot => (
+                        <th key={slot.slotIndex} style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                          <div>{slot.ownerName}</div>
+                          <div style={{ fontSize: '0.65rem', fontWeight: 600, color: '#94a3b8' }}>Days {slot.label}</div>
+                        </th>
+                      ))}
+                      <th style={{ textAlign: 'right', color: '#0f172a' }}>Total</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {memberTurnMealsMatrix.map(row => (
+                      <tr key={row.userId}>
+                        <td style={{ textAlign: 'left', fontWeight: 700 }}>{row.name}</td>
+                        {row.perTurn.map((val, idx) => (
+                          <td key={idx} style={{ textAlign: 'right', color: val > 0 ? '#1e293b' : '#94a3b8' }}>
+                            {fmtNum(val)}
+                          </td>
+                        ))}
+                        <td style={{ textAlign: 'right', fontWeight: 800, color: '#2563eb' }}>
+                          {fmtNum(row.total)}
                         </td>
                       </tr>
-                    )
-                  })}
-                </tbody>
-              </table>
-            </div>
+                    ))}
+                    <tr style={{ background: 'rgba(12, 173, 121, 0.06)' }}>
+                      <td style={{ textAlign: 'left', fontWeight: 800 }}>Turn Total</td>
+                      {turnSlots.map(slot => (
+                        <td key={slot.slotIndex} style={{ textAlign: 'right', fontWeight: 800, color: '#047857' }}>
+                          {fmtNum(slot.totalMeals)}
+                        </td>
+                      ))}
+                      <td style={{ textAlign: 'right', fontWeight: 800, color: '#047857' }}>
+                        {fmtNum(activeMemberSession?.totalMeals || 0)}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            )}
 
             <p style={{ fontSize: '0.72rem', color: '#64748b', marginTop: '0.75rem' }}>
               Note: Turn owners are auto-detected from the highest bazar spender in each window. Click <strong>Edit Turn Order</strong> to adjust any month&apos;s schedule. Hover any bar to see if someone else shopped on that member&apos;s turn.

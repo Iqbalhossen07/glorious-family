@@ -42,6 +42,13 @@ export interface DailyMealEntry {
   totalMeals: number
 }
 
+export interface DailyUserMealEntry {
+  date: string
+  day: number
+  userId: string
+  mealCount: number
+}
+
 export interface DailyBazarEntry {
   date: string
   day: number
@@ -57,6 +64,12 @@ export interface BazarTurnContributor {
   isOwner: boolean
 }
 
+export interface BazarTurnMemberMeal {
+  userId: string
+  name: string
+  meals: number
+}
+
 export interface BazarTurnSlot {
   slotIndex: number
   startDay: number
@@ -70,6 +83,7 @@ export interface BazarTurnSlot {
   mealRate: number
   otherBazar: number
   contributors: BazarTurnContributor[]
+  memberMeals: BazarTurnMemberMeal[]
 }
 
 export interface SessionAnalytics {
@@ -96,6 +110,7 @@ export interface SessionAnalytics {
   members: MemberSessionAnalytics[]
   shopperMealRates: ShopperMealRate[]
   dailyMeals: DailyMealEntry[]
+  dailyUserMeals: DailyUserMealEntry[]
   dailyBazar: DailyBazarEntry[]
 }
 
@@ -266,6 +281,27 @@ export function computeBazarTurnSlots(
       .filter(c => !c.isOwner)
       .reduce((sum, c) => sum + c.amount, 0)
 
+    // Per-member meal breakdown for this turn's date range
+    const mealsPerUserMap = new Map<string, number>()
+    for (const m of memberList) {
+      mealsPerUserMap.set(m.userId, 0)
+    }
+    for (const um of session.dailyUserMeals || []) {
+      if (um.day >= r.startDay && um.day <= r.endDay) {
+        mealsPerUserMap.set(um.userId, (mealsPerUserMap.get(um.userId) || 0) + um.mealCount)
+        if (!memberNameMap.has(um.userId)) {
+          memberNameMap.set(um.userId, 'Member')
+        }
+      }
+    }
+    const memberMeals: BazarTurnMemberMeal[] = Array.from(mealsPerUserMap.entries())
+      .map(([userId, meals]) => ({
+        userId,
+        name: memberNameMap.get(userId) || 'Member',
+        meals
+      }))
+      .sort((a, b) => b.meals - a.meals)
+
     return {
       slotIndex,
       startDay: r.startDay,
@@ -278,7 +314,8 @@ export function computeBazarTurnSlots(
       totalMeals,
       mealRate: totalMeals > 0 ? totalBazar / totalMeals : 0,
       otherBazar,
-      contributors
+      contributors,
+      memberMeals
     }
   })
 }
@@ -646,6 +683,17 @@ export const AnalyticsService = {
         })
         .sort((a, b) => a.day - b.day)
 
+      const dailyUserMeals: DailyUserMealEntry[] = []
+      for (const m of sMeals) {
+        if (!m.date || !m.user_id) continue
+        const mealCount = Number(m.meal_count || 0)
+        if (mealCount <= 0) continue
+        const date = String(m.date).slice(0, 10)
+        const parsedDay = parseInt(date.slice(8, 10), 10)
+        const day = Number.isNaN(parsedDay) ? 1 : Math.min(Math.max(parsedDay, 1), daysInMonth)
+        dailyUserMeals.push({ date, day, userId: m.user_id, mealCount })
+      }
+
       const dailyBazar: DailyBazarEntry[] = []
       for (const b of sBazar) {
         if (!b.date || !b.user_id) continue
@@ -681,6 +729,7 @@ export const AnalyticsService = {
         members: memberStats,
         shopperMealRates,
         dailyMeals,
+        dailyUserMeals,
         dailyBazar
       }
     })
