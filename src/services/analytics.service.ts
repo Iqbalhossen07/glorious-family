@@ -25,6 +25,17 @@ export interface MemberSessionAnalytics {
   balance: number
 }
 
+export interface ShopperMealRate {
+  userId: string
+  name: string
+  totalBazar: number
+  matchedBazar: number
+  allocatedMeals: number
+  effectiveMealRate: number
+  bazarDays: number
+  unmatchedBazar: number
+}
+
 export interface SessionAnalytics {
   sessionId: string
   sessionName: string
@@ -44,6 +55,7 @@ export interface SessionAnalytics {
   activeMembersCount: number
   perPersonOtherExp: number
   members: MemberSessionAnalytics[]
+  shopperMealRates: ShopperMealRate[]
 }
 
 function getSessionSortKey(session: any): { sortKey: number; shortName: string } {
@@ -358,6 +370,68 @@ export const AnalyticsService = {
         }
       })
 
+      // Effective meal rate per shopper based on mess meals on their bazar dates
+      const mealsByDate = new Map<string, number>()
+      for (const m of sMeals) {
+        if (!m.date) continue
+        const key = String(m.date).slice(0, 10)
+        mealsByDate.set(key, (mealsByDate.get(key) || 0) + Number(m.meal_count || 0))
+      }
+
+      const bazarByDate = new Map<string, number>()
+      const bazarByUserDate = new Map<string, Map<string, number>>()
+      for (const b of sBazar) {
+        if (!b.date || !b.user_id) continue
+        const amt = Number(b.amount || 0)
+        if (amt <= 0) continue
+        const key = String(b.date).slice(0, 10)
+        bazarByDate.set(key, (bazarByDate.get(key) || 0) + amt)
+
+        let userMap = bazarByUserDate.get(b.user_id)
+        if (!userMap) {
+          userMap = new Map<string, number>()
+          bazarByUserDate.set(b.user_id, userMap)
+        }
+        userMap.set(key, (userMap.get(key) || 0) + amt)
+      }
+
+      const memberNameMap = new Map<string, string>(members.map(m => [m.id, m.name]))
+      const shopperMealRates: ShopperMealRate[] = []
+
+      for (const [userId, dateMap] of bazarByUserDate.entries()) {
+        let totalShopperBazar = 0
+        let matchedBazar = 0
+        let unmatchedBazar = 0
+        let allocatedMeals = 0
+
+        for (const [dateKey, amt] of dateMap.entries()) {
+          totalShopperBazar += amt
+          const dayMeals = mealsByDate.get(dateKey) || 0
+          const dayTotalBazar = bazarByDate.get(dateKey) || 0
+
+          if (dayMeals > 0 && dayTotalBazar > 0) {
+            matchedBazar += amt
+            // Split the day's meals proportionally if multiple members shopped on the same day
+            allocatedMeals += dayMeals * (amt / dayTotalBazar)
+          } else {
+            unmatchedBazar += amt
+          }
+        }
+
+        shopperMealRates.push({
+          userId,
+          name: memberNameMap.get(userId) || 'Unknown',
+          totalBazar: totalShopperBazar,
+          matchedBazar,
+          allocatedMeals,
+          effectiveMealRate: allocatedMeals > 0 ? matchedBazar / allocatedMeals : 0,
+          bazarDays: dateMap.size,
+          unmatchedBazar
+        })
+      }
+
+      shopperMealRates.sort((a, b) => b.effectiveMealRate - a.effectiveMealRate)
+
       const { sortKey, shortName } = getSessionSortKey(session)
 
       return {
@@ -378,7 +452,8 @@ export const AnalyticsService = {
         avgDailyMeals: activeDays > 0 ? totalMeals / activeDays : 0,
         activeMembersCount,
         perPersonOtherExp,
-        members: memberStats
+        members: memberStats,
+        shopperMealRates
       }
     })
 

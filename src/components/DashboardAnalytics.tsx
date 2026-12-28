@@ -14,7 +14,8 @@ import {
   YAxis,
   CartesianGrid,
   Tooltip,
-  Legend
+  Legend,
+  ReferenceLine
 } from 'recharts'
 import {
   TrendingDown,
@@ -315,6 +316,29 @@ export default function DashboardAnalytics({
     }
     return { receivable, payable, clear, total: list.length }
   }, [activeMemberSession])
+
+  // Effective meal rate per shopper for selected month
+  const shopperRateData = useMemo(() => {
+    const list = activeMemberSession?.shopperMealRates || []
+    return list
+      .filter(s => s.effectiveMealRate > 0)
+      .map(s => ({
+        name: s.name,
+        rate: Number(s.effectiveMealRate.toFixed(2)),
+        matchedBazar: Number(s.matchedBazar.toFixed(2)),
+        allocatedMeals: Number(s.allocatedMeals.toFixed(2)),
+        bazarDays: s.bazarDays,
+        unmatchedBazar: Number(s.unmatchedBazar.toFixed(2))
+      }))
+  }, [activeMemberSession])
+
+  const shopperRateRank = useMemo(() => {
+    if (shopperRateData.length === 0) return { high: null, low: null }
+    return {
+      high: shopperRateData[0],
+      low: shopperRateData[shopperRateData.length - 1]
+    }
+  }, [shopperRateData])
 
   const renderDiffBadge = (curr: number, prev: number, invertGood = true) => {
     const diff = pctDiff(curr, prev)
@@ -927,6 +951,151 @@ export default function DashboardAnalytics({
         </div>
       </div>
 
+      {/* 5. Meal Rate by Shopper */}
+      <div className="minimal-card analytics-card">
+        <div className="analytics-card-header">
+          <div>
+            <h3 className="analytics-card-title">
+              <Calculator size={18} color="var(--primary)" /> Meal Rate by Shopper
+            </h3>
+            <p className="analytics-card-sub">
+              Effective meal rate based on mess meals on each shopper&apos;s bazar dates (dashed line = month average)
+            </p>
+          </div>
+          <select
+            value={memberSessionId}
+            onChange={(e) => setMemberSessionId(e.target.value)}
+            className="analytics-select"
+            aria-label="Shopper meal rate month"
+          >
+            {analytics.map(a => (
+              <option key={a.sessionId} value={a.sessionId}>
+                {a.sessionName}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {shopperRateData.length === 0 ? (
+          <div style={{ padding: '2rem 1rem', textAlign: 'center', color: '#64748b', fontSize: '0.88rem' }}>
+            No matching bazar and meal records found for this month yet.
+          </div>
+        ) : (
+          <>
+            <div className="chart-box">
+              <ResponsiveContainer width="100%" height={270}>
+                <BarChart data={shopperRateData} margin={{ top: 18, right: 20, left: 0, bottom: 5 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="rgba(148, 163, 184, 0.25)" />
+                  <XAxis dataKey="name" tick={{ fontSize: 12, fill: '#334155' }} />
+                  <YAxis tickFormatter={(v) => `৳${v}`} tick={{ fontSize: 11, fill: '#64748b' }} width={52} />
+                  <Tooltip
+                    content={({ active, payload }) => {
+                      if (!active || !payload || payload.length === 0) return null
+                      const d = payload[0].payload
+                      const avg = activeMemberSession?.mealRate || 0
+                      const diff = d.rate - avg
+                      return (
+                        <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '10px', padding: '0.65rem 0.85rem', boxShadow: '0 8px 24px rgba(0,0,0,0.08)', fontSize: '0.8rem', color: '#0f172a' }}>
+                          <div style={{ fontWeight: 800, marginBottom: '0.3rem' }}>{d.name}</div>
+                          <div>Meal Rate: <strong>৳ {fmtNum(d.rate)}</strong></div>
+                          <div>Bazar Used: <strong>{fmtMoney(d.matchedBazar)}</strong></div>
+                          <div>Meals Covered: <strong>{fmtNum(d.allocatedMeals)}</strong></div>
+                          <div>Shopping Days: <strong>{d.bazarDays}</strong></div>
+                          {avg > 0 && (
+                            <div style={{ marginTop: '0.25rem', color: diff > 0 ? '#dc2626' : '#047857', fontWeight: 700 }}>
+                              {diff > 0 ? '+' : ''}৳ {fmtNum(diff)} vs Avg (৳ {fmtNum(avg)})
+                            </div>
+                          )}
+                          {d.unmatchedBazar > 0 && (
+                            <div style={{ marginTop: '0.2rem', fontSize: '0.72rem', color: '#b45309' }}>
+                              Excluded (0-meal dates): {fmtMoney(d.unmatchedBazar)}
+                            </div>
+                          )}
+                        </div>
+                      )
+                    }}
+                  />
+                  {activeMemberSession && activeMemberSession.mealRate > 0 && (
+                    <ReferenceLine
+                      y={Number(activeMemberSession.mealRate.toFixed(2))}
+                      stroke="#7c3aed"
+                      strokeDasharray="5 5"
+                      strokeWidth={2}
+                      label={{
+                        value: `Avg ৳${fmtNum(activeMemberSession.mealRate)}`,
+                        position: 'insideTopRight',
+                        fill: '#7c3aed',
+                        fontSize: 11,
+                        fontWeight: 700
+                      }}
+                    />
+                  )}
+                  <Bar dataKey="rate" radius={[6, 6, 0, 0]} maxBarSize={52}>
+                    {shopperRateData.map((entry, idx) => {
+                      const avg = activeMemberSession?.mealRate || 0
+                      let fill = entry.rate <= avg ? '#0CAD79' : '#f59e0b'
+                      if (shopperRateData.length >= 2) {
+                        if (idx === 0) fill = '#ef4444'
+                        else if (idx === shopperRateData.length - 1) fill = '#0CAD79'
+                      }
+                      return <Cell key={`srcell-${entry.name}`} fill={fill} />
+                    })}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+
+            {shopperRateRank.high && shopperRateRank.low && (
+              <div className="rank-footer">
+                <span className="rank-chip low">
+                  Lowest Rate: <strong>{shopperRateRank.low.name}</strong> (৳ {fmtNum(shopperRateRank.low.rate)})
+                </span>
+                <span className="rank-chip high" style={{ background: 'rgba(239, 68, 68, 0.1)', color: '#dc2626' }}>
+                  Highest Rate: <strong>{shopperRateRank.high.name}</strong> (৳ {fmtNum(shopperRateRank.high.rate)})
+                </span>
+              </div>
+            )}
+
+            <div className="shopper-table-wrap">
+              <table className="shopper-table">
+                <thead>
+                  <tr>
+                    <th style={{ textAlign: 'left' }}>Shopper</th>
+                    <th style={{ textAlign: 'center' }}>Days</th>
+                    <th style={{ textAlign: 'right' }}>Bazar Used</th>
+                    <th style={{ textAlign: 'right' }}>Meals</th>
+                    <th style={{ textAlign: 'right' }}>Rate</th>
+                    <th style={{ textAlign: 'right' }}>vs Avg</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {shopperRateData.map(row => {
+                    const avg = activeMemberSession?.mealRate || 0
+                    const diff = row.rate - avg
+                    return (
+                      <tr key={row.name}>
+                        <td style={{ textAlign: 'left', fontWeight: 700 }}>{row.name}</td>
+                        <td style={{ textAlign: 'center' }}>{row.bazarDays}</td>
+                        <td style={{ textAlign: 'right' }}>{fmtMoney(row.matchedBazar)}</td>
+                        <td style={{ textAlign: 'right' }}>{fmtNum(row.allocatedMeals)}</td>
+                        <td style={{ textAlign: 'right', fontWeight: 700 }}>৳ {fmtNum(row.rate)}</td>
+                        <td style={{ textAlign: 'right', fontWeight: 700, color: diff > 0.01 ? '#dc2626' : diff < -0.01 ? '#047857' : '#64748b' }}>
+                          {diff > 0.01 ? `+৳ ${fmtNum(diff)}` : diff < -0.01 ? `-৳ ${fmtNum(Math.abs(diff))}` : 'Avg'}
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <p style={{ fontSize: '0.72rem', color: '#64748b', marginTop: '0.75rem' }}>
+              Note: When multiple members shop on the same day, that day&apos;s meals are split proportionally. Bulk items (rice, oil, spices) bought on a single day can raise that shopper&apos;s rate.
+            </p>
+          </>
+        )}
+      </div>
+
       <style jsx>{`
         .analytics-insights-grid {
           display: grid;
@@ -1151,6 +1320,28 @@ export default function DashboardAnalytics({
           border-radius: 8px;
           background: rgba(255, 255, 255, 0.6);
           border: 1px solid rgba(226, 232, 240, 0.8);
+        }
+
+        .shopper-table-wrap {
+          margin-top: 1rem;
+          overflow-x: auto;
+        }
+        .shopper-table {
+          width: 100%;
+          min-width: 460px;
+          border-collapse: collapse;
+          font-size: 0.78rem;
+        }
+        .shopper-table th {
+          padding: 0.5rem 0.6rem;
+          color: #64748b;
+          font-weight: 700;
+          border-bottom: 1px solid rgba(148, 163, 184, 0.25);
+        }
+        .shopper-table td {
+          padding: 0.55rem 0.6rem;
+          color: #1e293b;
+          border-bottom: 1px solid rgba(148, 163, 184, 0.12);
         }
 
         @media (max-width: 1024px) {
