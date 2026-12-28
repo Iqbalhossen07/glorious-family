@@ -36,10 +36,49 @@ export interface ShopperMealRate {
   unmatchedBazar: number
 }
 
+export interface DailyMealEntry {
+  date: string
+  day: number
+  totalMeals: number
+}
+
+export interface DailyBazarEntry {
+  date: string
+  day: number
+  userId: string
+  amount: number
+}
+
+export interface BazarTurnContributor {
+  userId: string
+  name: string
+  amount: number
+  days: number
+  isOwner: boolean
+}
+
+export interface BazarTurnSlot {
+  slotIndex: number
+  startDay: number
+  endDay: number
+  daysCount: number
+  label: string
+  ownerId: string
+  ownerName: string
+  totalBazar: number
+  totalMeals: number
+  mealRate: number
+  otherBazar: number
+  contributors: BazarTurnContributor[]
+}
+
 export interface SessionAnalytics {
   sessionId: string
   sessionName: string
   shortName: string
+  year: number
+  month: number // 0-indexed
+  daysInMonth: number
   status: 'open' | 'closed'
   startDate: string
   sortKey: number
@@ -56,9 +95,11 @@ export interface SessionAnalytics {
   perPersonOtherExp: number
   members: MemberSessionAnalytics[]
   shopperMealRates: ShopperMealRate[]
+  dailyMeals: DailyMealEntry[]
+  dailyBazar: DailyBazarEntry[]
 }
 
-function getSessionSortKey(session: any): { sortKey: number; shortName: string } {
+function getSessionSortKey(session: any): { sortKey: number; shortName: string; year: number; month: number; daysInMonth: number } {
   const parts = String(session.session_name || '').trim().split(/\s+/)
   if (parts.length >= 2) {
     const mIdx = MONTH_NAMES.findIndex(m => m.toLowerCase() === parts[0].toLowerCase())
@@ -66,7 +107,10 @@ function getSessionSortKey(session: any): { sortKey: number; shortName: string }
     if (mIdx !== -1 && !Number.isNaN(year)) {
       return {
         sortKey: year * 100 + mIdx,
-        shortName: `${MONTH_SHORT[mIdx]} '${String(year).slice(-2)}`
+        shortName: `${MONTH_SHORT[mIdx]} '${String(year).slice(-2)}`,
+        year,
+        month: mIdx,
+        daysInMonth: new Date(year, mIdx + 1, 0).getDate()
       }
     }
   }
@@ -76,8 +120,167 @@ function getSessionSortKey(session: any): { sortKey: number; shortName: string }
   const mIdx = d.getMonth()
   return {
     sortKey: year * 100 + mIdx,
-    shortName: `${MONTH_SHORT[mIdx]} '${String(year).slice(-2)}`
+    shortName: `${MONTH_SHORT[mIdx]} '${String(year).slice(-2)}`,
+    year,
+    month: mIdx,
+    daysInMonth: new Date(year, mIdx + 1, 0).getDate()
   }
+}
+
+/**
+ * Builds bazar turn ranges for a session.
+ * Standard mess rule: 6 days per turn for 5 members (1-6, 7-12, 13-18, 19-24, 25-30/31 so last gets 7 days in 31-day months).
+ */
+export function buildTurnRanges(memberCount: number, daysInMonth: number): { startDay: number; endDay: number }[] {
+  const count = Math.max(memberCount, 1)
+  if (count === 5 && daysInMonth >= 25) {
+    return [
+      { startDay: 1, endDay: 6 },
+      { startDay: 7, endDay: 12 },
+      { startDay: 13, endDay: 18 },
+      { startDay: 19, endDay: 24 },
+      { startDay: 25, endDay: daysInMonth }
+    ]
+  }
+
+  const baseLen = Math.max(1, Math.floor(daysInMonth / count))
+  const ranges: { startDay: number; endDay: number }[] = []
+  let start = 1
+  for (let i = 0; i < count; i++) {
+    const end = i === count - 1 ? daysInMonth : Math.min(daysInMonth, start + baseLen - 1)
+    if (start <= daysInMonth) {
+      ranges.push({ startDay: start, endDay: end })
+    }
+    start = end + 1
+  }
+  return ranges
+}
+
+/**
+ * Computes per-turn meal rate.
+ * Any bazar done within a turn's date range counts toward that turn owner's slot,
+ * while keeping a full contributor breakdown so helper shoppers are visible on hover.
+ */
+export function computeBazarTurnSlots(
+  session: SessionAnalytics,
+  customOwnerIds?: string[]
+): BazarTurnSlot[] {
+  const memberList = session.members || []
+  const ranges = buildTurnRanges(memberList.length || 5, session.daysInMonth)
+  const memberNameMap = new Map<string, string>(memberList.map(m => [m.userId, m.name]))
+
+  // Sum bazar per (slotIndex, userId)
+  const slotUserTotals = ranges.map(r => {
+    const totals = new Map<string, number>()
+    for (const entry of session.dailyBazar) {
+      if (entry.day >= r.startDay && entry.day <= r.endDay) {
+        totals.set(entry.userId, (totals.get(entry.userId) || 0) + entry.amount)
+        if (!memberNameMap.has(entry.userId)) {
+          memberNameMap.set(entry.userId, 'Member')
+        }
+      }
+    }
+    return totals
+  })
+
+  // Determine slot owners: use custom override if provided, else auto-assign uniquely by highest bazar in each slot
+  const assignedOwnerIds: string[] = new Array(ranges.length).fill('')
+  const usedOwners = new Set<string>()
+
+  if (customOwnerIds && customOwnerIds.length === ranges.length) {
+    customOwnerIds.forEach((id, i) => {
+      if (id) {
+        assignedOwnerIds[i] = id
+        usedOwners.add(id)
+      }
+    })
+  }
+
+  // Greedy auto-assign for unassigned slots based on highest slot spend
+  for (let i = 0; i < ranges.length; i++) {
+    if (assignedOwnerIds[i]) continue
+    const candidates = Array.from(slotUserTotals[i].entries())
+      .sort((a, b) => b[1] - a[1])
+
+    const pickUnused = candidates.find(([uid]) => !usedOwners.has(uid))
+    if (pickUnused) {
+      assignedOwnerIds[i] = pickUnused[0]
+      usedOwners.add(pickUnused[0])
+    } else if (candidates.length > 0) {
+      assignedOwnerIds[i] = candidates[0][0]
+    }
+  }
+
+  // Fallback for slots with no bazar yet (e.g., future dates of an open month)
+  const remainingMembers = memberList.filter(m => !usedOwners.has(m.userId))
+  let remIdx = 0
+  for (let i = 0; i < ranges.length; i++) {
+    if (!assignedOwnerIds[i] && remIdx < remainingMembers.length) {
+      assignedOwnerIds[i] = remainingMembers[remIdx].userId
+      usedOwners.add(remainingMembers[remIdx].userId)
+      remIdx++
+    }
+  }
+
+  return ranges.map((r, slotIndex) => {
+    const ownerId = assignedOwnerIds[slotIndex] || ''
+    const ownerName = ownerId ? (memberNameMap.get(ownerId) || 'Unassigned') : `Turn ${slotIndex + 1}`
+
+    // Meals for this turn's date range
+    const totalMeals = session.dailyMeals
+      .filter(m => m.day >= r.startDay && m.day <= r.endDay)
+      .reduce((sum, m) => sum + m.totalMeals, 0)
+
+    // Bazar entries for this turn's date range grouped by contributor
+    const contribMap = new Map<string, { amount: number; daySet: Set<number> }>()
+    let totalBazar = 0
+
+    for (const b of session.dailyBazar) {
+      if (b.day >= r.startDay && b.day <= r.endDay) {
+        totalBazar += b.amount
+        const existing = contribMap.get(b.userId)
+        if (existing) {
+          existing.amount += b.amount
+          existing.daySet.add(b.day)
+        } else {
+          contribMap.set(b.userId, { amount: b.amount, daySet: new Set([b.day]) })
+        }
+      }
+    }
+
+    const contributors: BazarTurnContributor[] = Array.from(contribMap.entries())
+      .map(([userId, info]) => ({
+        userId,
+        name: memberNameMap.get(userId) || 'Member',
+        amount: info.amount,
+        days: info.daySet.size,
+        isOwner: userId === ownerId
+      }))
+      .sort((a, b) => {
+        if (a.isOwner && !b.isOwner) return -1
+        if (!a.isOwner && b.isOwner) return 1
+        return b.amount - a.amount
+      })
+
+    const otherBazar = contributors
+      .filter(c => !c.isOwner)
+      .reduce((sum, c) => sum + c.amount, 0)
+
+    return {
+      slotIndex,
+      startDay: r.startDay,
+      endDay: r.endDay,
+      daysCount: r.endDay - r.startDay + 1,
+      label: `${r.startDay}–${r.endDay}`,
+      ownerId,
+      ownerName,
+      totalBazar,
+      totalMeals,
+      mealRate: totalMeals > 0 ? totalBazar / totalMeals : 0,
+      otherBazar,
+      contributors
+    }
+  })
 }
 
 async function fetchAllBySessionIds(
@@ -432,12 +635,35 @@ export const AnalyticsService = {
 
       shopperMealRates.sort((a, b) => b.effectiveMealRate - a.effectiveMealRate)
 
-      const { sortKey, shortName } = getSessionSortKey(session)
+      const { sortKey, shortName, year, month, daysInMonth } = getSessionSortKey(session)
+
+      // Preserve daily entries (clamped to session daysInMonth) for 6-day turn computation
+      const dailyMeals: DailyMealEntry[] = Array.from(mealsByDate.entries())
+        .map(([date, totalMeals]) => {
+          const parsedDay = parseInt(date.slice(8, 10), 10)
+          const day = Number.isNaN(parsedDay) ? 1 : Math.min(Math.max(parsedDay, 1), daysInMonth)
+          return { date, day, totalMeals }
+        })
+        .sort((a, b) => a.day - b.day)
+
+      const dailyBazar: DailyBazarEntry[] = []
+      for (const b of sBazar) {
+        if (!b.date || !b.user_id) continue
+        const amount = Number(b.amount || 0)
+        if (amount <= 0) continue
+        const date = String(b.date).slice(0, 10)
+        const parsedDay = parseInt(date.slice(8, 10), 10)
+        const day = Number.isNaN(parsedDay) ? 1 : Math.min(Math.max(parsedDay, 1), daysInMonth)
+        dailyBazar.push({ date, day, userId: b.user_id, amount })
+      }
 
       return {
         sessionId: session.id,
         sessionName: session.session_name,
         shortName,
+        year,
+        month,
+        daysInMonth,
         status: session.status === 'closed' ? 'closed' : 'open',
         startDate: session.start_date,
         sortKey,
@@ -453,7 +679,9 @@ export const AnalyticsService = {
         activeMembersCount,
         perPersonOtherExp,
         members: memberStats,
-        shopperMealRates
+        shopperMealRates,
+        dailyMeals,
+        dailyBazar
       }
     })
 
